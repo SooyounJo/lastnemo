@@ -1,29 +1,21 @@
 "use client";
 
-import React, { useEffect, useRef, useState, useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { Sky } from "three/examples/jsm/objects/Sky.js";
-import { EXRLoader } from "three/examples/jsm/loaders/EXRLoader.js";
+import { setupEXREnvironment } from "./env";
+import { createAtmosphere } from "./effects";
+import { loadModelAndLights } from "./loader";
 
 export default function Room() {
   const containerRef = useRef(null);
   const rendererRef = useRef(null);
-  const resizeObserverRef = useRef(null);
   const cameraRef = useRef(null);
   const controlsRef = useRef(null);
-  const modelRef = useRef(null);
   const spotRef = useRef(null);
-  const spotTargetRef = useRef(null);
   const spotHelperRef = useRef(null);
-  const skyRef = useRef(null);
-  const sunRef = useRef(null);
-  const pointRef = useRef(null);
-  const orbitAngleRef = useRef(0);
-  const lastTimeRef = useRef(typeof performance !== "undefined" ? performance.now() : 0);
+  const lightOpenInitial = true;
 
-  // Sidebar state (camera and control toggles)
   const [controlsOpen, setControlsOpen] = useState(true);
   const [camX, setCamX] = useState(-3.2);
   const [camY, setCamY] = useState(1.7);
@@ -33,44 +25,10 @@ export default function Room() {
   const [lockDistance, setLockDistance] = useState(false);
   const [lockTilt, setLockTilt] = useState(true);
 
-  // Light toolbar state
-  const [lightOpen, setLightOpen] = useState(true);
-  const [lightX, setLightX] = useState(1.8);
-  const [lightY, setLightY] = useState(3.8);
-  const [lightZ, setLightZ] = useState(1.8);
-
-  const sidebarWidth = 300;
-
-  function createBlobGradientTexture(size = 1024) {
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, size, size);
-    const cx = size / 2;
-    const cy = size / 2;
-    const radius = size * 0.48;
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.closePath();
-    ctx.clip();
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, size, size);
-    const radial = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-    radial.addColorStop(0.0, "rgba(0,0,0,1)");
-    radial.addColorStop(0.7, "rgba(0,0,0,1)");
-    radial.addColorStop(1.0, "rgba(0,0,0,0)");
-    ctx.globalCompositeOperation = "destination-in";
-    ctx.fillStyle = radial;
-    ctx.fillRect(0, 0, size, size);
-    ctx.restore();
-    ctx.globalCompositeOperation = "source-over";
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.needsUpdate = true;
-    return texture;
-  }
+  const [lightOpen, setLightOpen] = useState(lightOpenInitial);
+  const [lightX, setLightX] = useState(0.2);
+  const [lightY, setLightY] = useState(15.2);
+  const [lightZ, setLightZ] = useState(-27.2);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -99,27 +57,6 @@ export default function Room() {
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
-    // Re-introduce EXR environment at full strength (as background and lighting)
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    pmremGenerator.compileEquirectangularShader();
-    new EXRLoader().load(
-      "/exr/mea.exr",
-      (exrTexture) => {
-        try {
-          const envMap = pmremGenerator.fromEquirectangular(exrTexture).texture;
-          scene.environment = envMap;
-          scene.background = envMap;
-        } finally {
-          exrTexture.dispose && exrTexture.dispose();
-          pmremGenerator.dispose();
-        }
-      },
-      undefined,
-      (error) => {
-        console.error("Failed to load /exr/mea.exr", error);
-      }
-    );
-
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.enableZoom = enableZoom;
@@ -127,164 +64,62 @@ export default function Room() {
     controls.target.set(0, 0, 0);
     controlsRef.current = controls;
 
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x8d8d8d, 0.15);
-    hemiLight.position.set(0, 20, 0);
-    scene.add(hemiLight);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.25);
-    dirLight.position.set(5, 10, 7.5);
-    dirLight.castShadow = false;
-    scene.add(dirLight);
+    // EXR env
+    const disposeEnv = setupEXREnvironment(renderer, scene, "/exr/mea.exr");
 
-    const loader = new GLTFLoader();
-    loader.load(
-      "/3d/mainroom.glb",
-      (gltf) => {
-        const modelRoot = gltf.scene || (gltf.scenes && gltf.scenes[0]);
-        if (!modelRoot) return;
-        scene.add(modelRoot);
-        modelRef.current = modelRoot;
-        modelRoot.traverse((obj) => {
-          const mesh = obj;
-          if (mesh && mesh.isMesh) {
-            mesh.castShadow = true;
-            mesh.receiveShadow = true;
-            // EXR environment lighting contribution at 100%
-            const material = mesh.material;
-            if (Array.isArray(material)) {
-              material.forEach((m) => {
-                if (m && "envMapIntensity" in m) m.envMapIntensity = 1;
-              });
-            } else if (material && "envMapIntensity" in material) {
-              material.envMapIntensity = 1;
-            }
-          }
-        });
+    // Add a faint cool ambient to neutralize yellow cast (no heavy filters)
+    const ambient = new THREE.AmbientLight(0xdfeaff, 0.12);
+    scene.add(ambient);
 
-        const box = new THREE.Box3().setFromObject(modelRoot);
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        box.getSize(size);
-        box.getCenter(center);
+    // Atmosphere
+    const atmosphere = createAtmosphere(renderer, scene, camera, container);
 
-        modelRoot.position.x += -center.x;
-        modelRoot.position.y += -center.y;
-        modelRoot.position.z += -center.z;
-
-        // Spotlight (stronger, tighter for crisper shadows)
-        const spot = new THREE.SpotLight(new THREE.Color("#d8d4ba"), 650, 100, 0.35, 0.25, 1.4);
-        spot.position.set(lightX, lightY, lightZ);
-        spot.castShadow = true;
-        spot.shadow.mapSize.set(2048, 2048);
-        spot.shadow.bias = -0.0015;
-        spot.shadow.normalBias = 0.02;
-        spot.shadow.camera.near = 0.5;
-        spot.shadow.camera.far = 100;
-        const gobo = createBlobGradientTexture(1024);
-        gobo.flipY = false;
-        gobo.needsUpdate = true;
-        spot.map = gobo;
-        const target = new THREE.Object3D();
-        target.position.set(0, 1, 0.7);
-        scene.add(target);
-        spot.target = target;
-        scene.add(spot);
+    // Model + lights
+    loadModelAndLights(
+      scene,
+      { x: lightX, y: lightY, z: lightZ },
+      ({ spot, spotHelper }) => {
         spotRef.current = spot;
-        spotTargetRef.current = target;
-        const helper = new THREE.SpotLightHelper(spot);
-        helper.visible = false;
-        scene.add(helper);
-        spotHelperRef.current = helper;
-
-        // Soft point light inside the room (weak, no shadows for performance)
-        const point = new THREE.PointLight(0xfff7e6, 0.5, 6, 2);
-        point.position.set(0.2, 1.2, -0.3);
-        point.castShadow = false;
-        scene.add(point);
-        pointRef.current = point;
-      },
-      undefined,
-      (error) => {
-        console.error("Failed to load /3d/mainhome3.glb", error);
+        spotHelperRef.current = spotHelper;
       }
     );
 
-    let animationFrameId = null;
-    const animate = () => {
-      animationFrameId = requestAnimationFrame(animate);
+    let raf = null;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
       controls.update();
-      if (spotHelperRef.current) {
-        spotHelperRef.current.update();
-      }
+      if (spotHelperRef.current) spotHelperRef.current.update();
+      atmosphere.onFrame();
       renderer.render(scene, camera);
     };
-    animate();
+    tick();
 
     const handleResize = () => {
-      const width = container.clientWidth;
-      const height = container.clientHeight;
-      camera.aspect = width / height;
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(width, height, false);
+      renderer.setSize(w, h, false);
+      atmosphere.onResize(w, h);
     };
-
-    if ("ResizeObserver" in window) {
-      resizeObserverRef.current = new ResizeObserver(handleResize);
-      resizeObserverRef.current.observe(container);
-    } else {
-      window.addEventListener("resize", handleResize);
-    }
+    const ro = new ResizeObserver(handleResize);
+    ro.observe(container);
 
     return () => {
-      if (animationFrameId) cancelAnimationFrame(animationFrameId);
-      if (resizeObserverRef.current) {
-        resizeObserverRef.current.disconnect();
-        resizeObserverRef.current = null;
-      } else {
-        window.removeEventListener("resize", handleResize);
-      }
+      if (raf) cancelAnimationFrame(raf);
+      ro.disconnect();
+      disposeEnv();
+      atmosphere.dispose();
       controls.dispose();
       if (rendererRef.current) {
         rendererRef.current.dispose();
         const el = rendererRef.current.domElement;
         if (el && el.parentNode) el.parentNode.removeChild(el);
       }
-      if (scene.background && scene.background.dispose) {
-        scene.background.dispose();
-      }
-      if (scene.environment && scene.environment.dispose) {
-        scene.environment.dispose();
-      }
-      if (skyRef.current) {
-        const s = skyRef.current;
-        if (s.geometry && s.geometry.dispose) s.geometry.dispose();
-        if (s.material && s.material.dispose) s.material.dispose();
-        scene.remove(s);
-        skyRef.current = null;
-      }
-      if (sunRef.current) {
-        scene.remove(sunRef.current);
-        sunRef.current = null;
-      }
-      if (pointRef.current) {
-        scene.remove(pointRef.current);
-        pointRef.current = null;
-      }
-      scene.traverse((obj) => {
-        const mesh = obj;
-        if (!(mesh && mesh.isMesh)) return;
-        if (mesh.geometry) mesh.geometry.dispose();
-        const material = mesh.material;
-        if (!material) return;
-        if (Array.isArray(material)) {
-          material.forEach((m) => m.dispose && m.dispose());
-        } else if (material.dispose) {
-          material.dispose();
-        }
-      });
     };
   }, []);
 
-  // Apply camera and control changes from sidebar
+  // React to camera state
   useEffect(() => {
     const camera = cameraRef.current;
     const controls = controlsRef.current;
@@ -314,12 +149,25 @@ export default function Room() {
     controls.update();
   }, [camX, camY, camZ, lockDistance, lockTilt, enableZoom, enablePan]);
 
-  // Apply light position changes
+  // React to light state
   useEffect(() => {
     if (!spotRef.current) return;
     spotRef.current.position.set(lightX, lightY, lightZ);
     spotRef.current.updateMatrixWorld();
   }, [lightX, lightY, lightZ]);
+
+  const moveCameraBy = (offset) => {
+    const camera = cameraRef.current;
+    const controls = controlsRef.current;
+    if (!camera || !controls) return;
+    camera.position.add(offset);
+    controls.target.add(offset);
+    setCamX(camera.position.x);
+    setCamY(camera.position.y);
+    setCamZ(camera.position.z);
+    camera.updateProjectionMatrix();
+    controls.update();
+  };
 
   const Sidebar = useMemo(() => {
     return (
@@ -327,8 +175,8 @@ export default function Room() {
         style={{
           position: "fixed",
           top: 60,
-          left: controlsOpen ? 0 : -sidebarWidth,
-          width: sidebarWidth,
+          left: controlsOpen ? 0 : -300,
+          width: 300,
           height: "calc(100vh - 60px)",
           background: "#0e1117",
           color: "#e5e7eb",
@@ -378,17 +226,24 @@ export default function Room() {
           </label>
         </div>
 
-        {/* Camera position quick view */}
         <div style={{ marginTop: 12, fontSize: 12, color: "#bfc3ca" }}>
           Pos: X {camX.toFixed(2)} Y {camY.toFixed(2)} Z {camZ.toFixed(2)}
         </div>
 
-        {/* Camera move buttons */}
         <div style={{ marginTop: 10 }}>
           <div style={{ display: "grid", gridTemplateColumns: "40px 40px 40px", gap: 8, justifyContent: "start" }}>
             <div />
             <button
-              onClick={() => setCamY((v) => v + 0.5)}
+              onClick={() => {
+                const camera = cameraRef.current;
+                if (!camera) return;
+                const forward = new THREE.Vector3();
+                camera.getWorldDirection(forward);
+                forward.y = 0;
+                if (forward.lengthSq() === 0) forward.set(0, 0, -1);
+                forward.normalize().multiplyScalar(0.5);
+                moveCameraBy(forward);
+              }}
               style={{ width: 40, height: 32, borderRadius: 6, border: "1px solid #23262d", background: "#111318", color: "#e5e7eb", cursor: "pointer" }}
               title="Up"
             >
@@ -396,21 +251,48 @@ export default function Room() {
             </button>
             <div />
             <button
-              onClick={() => setCamX((v) => v - 0.5)}
+              onClick={() => {
+                const camera = cameraRef.current;
+                if (!camera) return;
+                const forward = new THREE.Vector3();
+                camera.getWorldDirection(forward);
+                forward.y = 0;
+                if (forward.lengthSq() === 0) forward.set(0, 0, -1);
+                const right = new THREE.Vector3().copy(forward).cross(camera.up).normalize().multiplyScalar(-0.5);
+                moveCameraBy(right);
+              }}
               style={{ width: 40, height: 32, borderRadius: 6, border: "1px solid #23262d", background: "#111318", color: "#e5e7eb", cursor: "pointer" }}
               title="Left"
             >
               ←
             </button>
             <button
-              onClick={() => setCamY((v) => Math.max(-50, v - 0.5))}
+              onClick={() => {
+                const camera = cameraRef.current;
+                if (!camera) return;
+                const forward = new THREE.Vector3();
+                camera.getWorldDirection(forward);
+                forward.y = 0;
+                if (forward.lengthSq() === 0) forward.set(0, 0, -1);
+                forward.normalize().multiplyScalar(-0.5);
+                moveCameraBy(forward);
+              }}
               style={{ width: 40, height: 32, borderRadius: 6, border: "1px solid #23262d", background: "#111318", color: "#e5e7eb", cursor: "pointer" }}
               title="Down"
             >
               ↓
             </button>
             <button
-              onClick={() => setCamX((v) => v + 0.5)}
+              onClick={() => {
+                const camera = cameraRef.current;
+                if (!camera) return;
+                const forward = new THREE.Vector3();
+                camera.getWorldDirection(forward);
+                forward.y = 0;
+                if (forward.lengthSq() === 0) forward.set(0, 0, -1);
+                const right = new THREE.Vector3().copy(forward).cross(camera.up).normalize().multiplyScalar(0.5);
+                moveCameraBy(right);
+              }}
               style={{ width: 40, height: 32, borderRadius: 6, border: "1px solid #23262d", background: "#111318", color: "#e5e7eb", cursor: "pointer" }}
               title="Right"
             >
@@ -419,13 +301,12 @@ export default function Room() {
           </div>
         </div>
 
-        {/* Presets */}
+        {/* Camera presets */}
         <div style={{ marginTop: 18, paddingTop: 12, borderTop: "1px solid #23262d" }}>
           <div style={{ fontWeight: 600, marginBottom: 10 }}>Presets</div>
           <div style={{ display: "flex", gap: 8 }}>
             <button
               onClick={() => {
-                // Preset 1: match parameter image (camX 7.6, camY 5.1, camZ 9.6)
                 setCamX(7.6);
                 setCamY(5.1);
                 setCamZ(9.6);
@@ -434,125 +315,48 @@ export default function Room() {
                 setLockDistance(false);
                 setLockTilt(true);
               }}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 8,
-                border: "1px solid #6b5bd4",
-                background: "#1a1f2e",
-                color: "#e5e7eb",
-                cursor: "pointer",
-              }}
-              title="Preset 1"
+              style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #6b5bd4", background: "#1a1f2e", color: "#e5e7eb", cursor: "pointer" }}
             >
               1
             </button>
             <button
               onClick={() => {
-                // Preset 2: a neutral default view
-                setCamX(2.5);
-                setCamY(2.0);
-                setCamZ(3.0);
+                setCamX(-3.9);
+                setCamY(4.2);
+                setCamZ(10.7);
                 setEnableZoom(true);
                 setEnablePan(false);
                 setLockDistance(false);
                 setLockTilt(true);
               }}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 8,
-                border: "1px solid #6b5bd4",
-                background: "#1a1f2e",
-                color: "#e5e7eb",
-                cursor: "pointer",
-              }}
-              title="Preset 2"
+              style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #6b5bd4", background: "#1a1f2e", color: "#e5e7eb", cursor: "pointer" }}
             >
               2
             </button>
             <button
               onClick={() => {
-                // Preset 3: 자유 무빙 (free moving)
+                setCamX(-1.9);
+                setCamY(0.8);
+                setCamZ(3.6);
                 setEnableZoom(true);
-                setEnablePan(true);
+                setEnablePan(false);
                 setLockDistance(false);
-                setLockTilt(false);
+                setLockTilt(true);
               }}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 8,
-                border: "1px solid #6b5bd4",
-                background: "#1a1f2e",
-                color: "#e5e7eb",
-                cursor: "pointer",
-              }}
-              title="Preset 3 - Free move"
+              style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #6b5bd4", background: "#1a1f2e", color: "#e5e7eb", cursor: "pointer" }}
             >
               3
             </button>
           </div>
         </div>
 
-        {/* Light Presets on left tool */}
+        {/* Light Presets */}
         <div style={{ marginTop: 18, paddingTop: 12, borderTop: "1px solid #23262d" }}>
           <div style={{ fontWeight: 600, marginBottom: 10 }}>Light Presets</div>
           <div style={{ display: "flex", gap: 8 }}>
-            <button
-              onClick={() => {
-                // Light Preset 1: match screenshot params
-                setLightX(0.2);
-                setLightY(15.2);
-                setLightZ(-27.2);
-              }}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 8,
-                border: "1px solid #6b5bd4",
-                background: "#1a1f2e",
-                color: "#e5e7eb",
-                cursor: "pointer",
-              }}
-              title="Light Preset 1"
-            >
-              1
-            </button>
-            <button
-              onClick={() => {
-                // Light Preset 2: neutral/front-right-above
-                setLightX(5.0);
-                setLightY(6.0);
-                setLightZ(5.0);
-              }}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 8,
-                border: "1px solid #6b5bd4",
-                background: "#1a1f2e",
-                color: "#e5e7eb",
-                cursor: "pointer",
-              }}
-              title="Light Preset 2"
-            >
-              2
-            </button>
-            <button
-              onClick={() => {
-                // Light Preset 3: reset to defaults
-                setLightX(1.8);
-                setLightY(3.8);
-                setLightZ(1.8);
-              }}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 8,
-                border: "1px solid #6b5bd4",
-                background: "#1a1f2e",
-                color: "#e5e7eb",
-                cursor: "pointer",
-              }}
-              title="Light Preset 3 (Reset)"
-            >
-              3
-            </button>
+            <button onClick={() => { setLightX(-0.9); setLightY(12.8); setLightZ(-24.0); }} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #6b5bd4", background: "#1a1f2e", color: "#e5e7eb", cursor: "pointer" }}>1</button>
+            <button onClick={() => { setLightX(-14.7); setLightY(10.7); setLightZ(-18.9); }} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #6b5bd4", background: "#1a1f2e", color: "#e5e7eb", cursor: "pointer" }}>2</button>
+            <button onClick={() => { setLightX(-14.7); setLightY(10.7); setLightZ(-24.4); }} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid #6b5bd4", background: "#1a1f2e", color: "#e5e7eb", cursor: "pointer" }}>3</button>
           </div>
         </div>
       </div>
@@ -598,13 +402,13 @@ export default function Room() {
 
   return (
     <>
-      {/* Toggle handle */}
+      {/* toggles */}
       <button
         onClick={() => setControlsOpen((v) => !v)}
         style={{
           position: "fixed",
           top: 60,
-          left: controlsOpen ? sidebarWidth : 0,
+          left: controlsOpen ? 300 : 0,
           transform: "translateX(-50%)",
           width: 36,
           height: 36,
@@ -621,7 +425,6 @@ export default function Room() {
       >
         {controlsOpen ? "←" : "→"}
       </button>
-      {/* Light toolbar toggle */}
       <button
         onClick={() => setLightOpen((v) => !v)}
         style={{
