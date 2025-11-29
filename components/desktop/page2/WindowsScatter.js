@@ -1,6 +1,6 @@
 "use client";
 
-export default function WindowsScatter({ windows, clarity = 0, cameraTargets = [], cameraImages = [], paused = false }) {
+export default function WindowsScatter({ windows, clarity = 0, cameraTargets = [], cameraImages = [], paused = false, tileSources = [] }) {
   const chooseMesySrc = (w, i) => {
     const ww = parseFloat(w.widthVw ?? parseFloat(w.width || "0"));
     const hh = parseFloat(w.heightVh ?? parseFloat(w.height || "0"));
@@ -55,7 +55,10 @@ export default function WindowsScatter({ windows, clarity = 0, cameraTargets = [
       />
       {windows.map((w, i) => {
         const camIdx = cameraTargets.includes(i) ? (i % Math.max(1, cameraImages.length)) : -1;
-        const src = camIdx >= 0 && cameraImages[camIdx] ? cameraImages[camIdx] : chooseMesySrc(w, i);
+        const srcFromTiles = Array.isArray(tileSources) && tileSources.length > 0 ? tileSources[i % tileSources.length] : null;
+        const src = camIdx >= 0 && cameraImages[camIdx]
+          ? cameraImages[camIdx]
+          : (srcFromTiles || chooseMesySrc(w, i));
         const withScroll = i % 3 === 0; // 일부 모달에만 스크롤 효과
         const dur = 6 + (i % 5) * 1.2;
         const invert = (i % 2) === 0; // 절반 정도는 컬러 반전

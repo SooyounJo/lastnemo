@@ -341,9 +341,9 @@ export default function Page2() {
     withArea.sort((a, b) => b.area - a.area);
     const surv = withArea.slice(0, 4).map((e) => e.idx);
     setSurvivors(surv);
-    // compute 4 tile sources from /genimg/{set}-{k}.png to ensure files exist in repo
+    // compute folder-based 4 tile sources from /2d/{1..9}/{n}-{1..4}.png
     const n0 = ((folderIndex % 9) + 9) % 9 || 9;
-    const tiles0 = [1, 2, 3, 4].map((k) => `/genimg/${n0}-${k}.png`);
+    const tiles0 = [1, 2, 3, 4].map((k) => `/2d/${n0}/${n0}-${k}.png`);
     setPrevTileSources(tiles0);
     setTileSources(tiles0);
     // emit selected mood based on folder → mood mapping
@@ -468,11 +468,16 @@ export default function Page2() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage, arranged, tileSources]);
 
+  // preview tiles for scatter/transition (always 2d/{n}-{1..4}.png)
+  const tilesPreview = useMemo(() => {
+    const n = ((folderIndex % 9) + 9) % 9 || 9;
+    return [1, 2, 3, 4].map((k) => `/2d/${n}/${n}-${k}.png`);
+  }, [folderIndex]);
   // update tile sources when folderIndex changes in arranged state
   useEffect(() => {
     if (!arranged) return;
     const n = ((folderIndex % 9) + 9) % 9 || 9;
-    const tiles = [1, 2, 3, 4].map((k) => `/genimg/${n}-${k}.png`);
+    const tiles = [1, 2, 3, 4].map((k) => `/2d/${n}/${n}-${k}.png`);
     setPrevTileSources(tileSources);
     setTileSources(tiles);
   }, [folderIndex, arranged]);
@@ -674,6 +679,7 @@ export default function Page2() {
           clarity={clarity}
           cameraTargets={camTargets}
           cameraImages={camImages}
+          tileSources={tilesPreview}
         />
       )}
       {/* Transition layer: 2x2 arrange (also kept for arranged state) */}
